@@ -1,7 +1,6 @@
 package moe.kurenai.coneshell
 
 import okio.Buffer
-import okio.ByteString.Companion.toByteString
 import org.bouncycastle.crypto.InvalidCipherTextException
 import org.bouncycastle.crypto.engines.AESEngine
 import org.bouncycastle.crypto.modes.GCMBlockCipher
@@ -78,10 +77,12 @@ class ConeshellV4(
         serverPrivateKey: X25519PrivateKeyParameters,
         deriveNonceCallback: ((ByteArray) -> ByteArray)? = null,
     ): ConeshellRequestData {
-        val clientPublicKey = data.copyOfRange(4, 0x24)
-        val encryptedAuthInfo = data.copyOfRange(0x24, 0x48)
-        val tag = data.copyOfRange(0x48, REQUEST_HEADER_SIZE)
-        val encryptedData = data.copyOfRange(REQUEST_HEADER_SIZE, data.size)
+        val input = Buffer().write(data)
+        input.skip(4L)
+        val clientPublicKey = input.readByteArray(32L)
+        val encryptedAuthInfo = input.readByteArray(36L)
+        val tag = input.readByteArray(GCM_TAG_SIZE.toLong())
+        val encryptedData = input.readByteArray()
         val sharedSecret = generateSharedSecret(X25519PublicKeyParameters(clientPublicKey, 0), serverPrivateKey)
         val authenticationInfo = aesCtrCrypt(encryptedAuthInfo, sharedSecret, clientPublicKey.copyOfRange(0, 16))
 
@@ -147,10 +148,11 @@ class ConeshellV4(
     }
 
     fun decryptResponse(response: ByteArray, requestData: ConeshellRequestData): ByteArray {
-        val decompressedSize = Buffer().write(response, 0, Int.SIZE_BYTES).readIntLe()
-        val nonce = response.copyOfRange(4, 0x14)
-        val tag = response.copyOfRange(0x14, RESPONSE_HEADER_SIZE)
-        val encryptedData = response.copyOfRange(RESPONSE_HEADER_SIZE, response.size)
+        val input = Buffer().write(response)
+        val decompressedSize = input.readIntLe()
+        val nonce = input.readByteArray(16L)
+        val tag = input.readByteArray(GCM_TAG_SIZE.toLong())
+        val encryptedData = input.readByteArray()
         val decrypted = aesGcmDecrypt(
             deriveResponseGcmKey(requestData),
             nonce,
@@ -224,7 +226,7 @@ class ConeshellV4(
     ): ByteArray {
         val cipher = GCMBlockCipher.newInstance(AESEngine.newInstance())
         cipher.init(false, AEADParameters(KeyParameter(key), GCM_TAG_SIZE * 8, nonce, associatedData))
-        val encryptedWithTag = data + tag
+        val encryptedWithTag = Buffer().write(data).write(tag).readByteArray()
         val decrypted = ByteArray(cipher.getOutputSize(encryptedWithTag.size))
         try {
             val processed = cipher.processBytes(encryptedWithTag, 0, encryptedWithTag.size, decrypted, 0)

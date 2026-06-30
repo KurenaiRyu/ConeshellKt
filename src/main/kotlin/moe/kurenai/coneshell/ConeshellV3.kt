@@ -2,7 +2,7 @@ package moe.kurenai.coneshell
 
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import okio.Buffer
-import java.io.ByteArrayInputStream
+import okio.BufferedSource
 import java.io.IOException
 import java.util.UUID
 
@@ -59,26 +59,27 @@ class ConeshellV3 : ConeshellV2 {
         return md5(sharedSecret, result, versionKey)
     }
 
+    @OptIn(ExperimentalUnsignedTypes::class)
     override fun decryptVfs(dbData: ByteArray, skipVerification: Boolean): ByteArray {
         if (!skipVerification && vfsCert == null) {
             throw IllegalArgumentException("You need to supply a VFS certificate for signature verification.")
         }
-        if (dbData.readUIntLe() != vfsHeaderMagic) throw IOException("Invalid database header.")
+        val dbDataBuff = Buffer().write(dbData)
+        if (dbDataBuff.readIntLe().toUInt() != vfsHeaderMagic) throw IOException("Invalid database header.")
 
-        val processedData = preprocessVfs(ByteArrayInputStream(dbData.copyOfRange(4, dbData.size)), dbData.size - 4)
-        val input = ByteArrayInputStream(processedData)
+        val processedData = preprocessVfs(dbDataBuff)
+        val input = Buffer().write(processedData)
 
         val publicKey = if (!skipVerification) {
-            val cert = vfsCert!!
-            val transformConstant1 = cert.readULongBe(4)
-            val transformConstant2 = cert.readULongBe(12)
+            val cert = Buffer().write(vfsCert!!)
+            cert.skip(4)
+            val transformConstant1 = cert.readLong().toULong()
+            val transformConstant2 = cert.readLong().toULong()
             val transformMixed1 = (2uL * transformConstant2) or 1uL
             val transformMixed2 = transformMixed1 + TRANSFORM_CONSTANT * (transformMixed1 + transformConstant1)
             val encCert = UIntArray(0x1c4 / 4)
-            var offset = 20
             for (i in encCert.indices) {
-                encCert[i] = cert.readUIntLe(offset)
-                offset += 4
+                encCert[i] = cert.readIntLe().toUInt()
             }
             deriveVfsPublicKey(encCert, transformMixed2, transformMixed1)
         } else {
@@ -101,12 +102,14 @@ class ConeshellV3 : ConeshellV2 {
             return ConeshellV3(udid, tally.copyOfRange(0x1f8, tally.size), X25519PublicKeyParameters(serverKey, 0), tally.copyOfRange(0, 0x1d8))
         }
 
-        private fun preprocessVfs(reader: ByteArrayInputStream, remainingLength: Int): ByteArray {
-            val data = reader.readNBytes(remainingLength)
-            val transformInputConstant1 = data.readULongBe(0)
-            val transformInputConstant2 = data.readULongBe(8)
-            val transformInputConstant3 = data.readULongBe(20)
-            val transformInputConstant4 = data.readULongBe(28)
+        private fun preprocessVfs(data: Buffer): ByteArray {
+            val processedData = data.snapshot().toByteArray()
+
+            val transformInputConstant1 = data.readLong().toULong()
+            val transformInputConstant2 = data.readLong().toULong()
+            data.skip(4)
+            val transformInputConstant3 = data.readLong().toULong()
+            val transformInputConstant4 = data.readLong().toULong()
 
             var transformMixed1 = (2uL * transformInputConstant4) or 1uL
             var transformMixed2 = transformMixed1 + TRANSFORM_CONSTANT * (transformMixed1 + transformInputConstant3)
@@ -138,7 +141,6 @@ class ConeshellV3 : ConeshellV2 {
                 }
             }
 
-            val processedData = data.copyOf()
             for (i in 0 until 4) processedData[i] = processedData[16 + i]
             for (i in 0 until 16) processedData[4 + i] = transformArray[i]
             return processedData
@@ -175,6 +177,3 @@ internal fun hexToBytes(hex: String): ByteArray {
 
 internal fun ByteArray.reversedArray(): ByteArray =
     ByteArray(size) { this[size - 1 - it] }
-
-private fun ByteArray.readULongBe(offset: Int): ULong =
-    Buffer().write(this, offset, Long.SIZE_BYTES).readLong().toULong()

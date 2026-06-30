@@ -7,7 +7,6 @@ import org.bouncycastle.crypto.engines.AESEngine
 import org.bouncycastle.crypto.engines.RSAEngine
 import org.bouncycastle.crypto.modes.GCMBlockCipher
 import org.bouncycastle.crypto.params.*
-import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
@@ -142,29 +141,29 @@ open class ConeshellV2(
         val encryptedBody = aesCtrCrypt(body, key, iv)
         val first = md5(deviceUdid, body)
         val checksum = md5(checksumBlock, first)
-        return checksum + encryptedBody
+        return Buffer().write(checksum).write(encryptedBody).readByteArray()
     }
 
     fun decryptRequestMessage(encrypted: ByteArray, serverPrivateKey: X25519PrivateKeyParameters): MessageResult {
-        val headerSize = 4 + 32 + 16
-        if (encrypted.readUIntLe() != headerMagic) throw IOException("Invalid message header.")
-        val clientEncodedPublicKey = encrypted.copyOfRange(4, 36)
-        val expectedChecksum = encrypted.copyOfRange(36, 52)
+        val input = Buffer().write(encrypted)
+        if (input.readIntLe().toUInt() != headerMagic) throw IOException("Invalid message header.")
+        val clientEncodedPublicKey = input.readByteArray(32)
+        val expectedChecksum = input.readByteArray(16)
         val clientPublicKey = X25519PublicKeyParameters(clientEncodedPublicKey, 0)
         val sharedSecret = generateSharedSecret(clientPublicKey, serverPrivateKey)
         val key = deriveDeviceSecret(sharedSecret)
         val iv = md5(clientEncodedPublicKey, deviceUdid)
-        val message = decryptMessageInternal(encrypted.copyOfRange(headerSize, encrypted.size), key, iv, clientEncodedPublicKey, expectedChecksum)
+        val message = decryptMessageInternal(input.readByteArray(), key, iv, clientEncodedPublicKey, expectedChecksum)
         return MessageResult(message, sharedSecret)
     }
 
     fun decryptResponseMessage(encrypted: ByteArray, sharedSecret: ByteArray): ByteArray {
-        val headerSize = 4 + 16 + 16
-        if (encrypted.readUIntLe() != headerMagic) throw IOException("Invalid message header.")
-        val iv = encrypted.copyOfRange(4, 20)
-        val expectedChecksum = encrypted.copyOfRange(20, 36)
+        val input = Buffer().write(encrypted)
+        if (input.readIntLe().toUInt() != headerMagic) throw IOException("Invalid message header.")
+        val iv = input.readByteArray(16)
+        val expectedChecksum = input.readByteArray(16)
         val key = deriveDeviceSecret(sharedSecret)
-        return decryptMessageInternal(encrypted.copyOfRange(headerSize, encrypted.size), key, iv, iv, expectedChecksum)
+        return decryptMessageInternal(input.readByteArray(), key, iv, iv, expectedChecksum)
     }
 
     private fun decryptMessageInternal(
@@ -182,18 +181,17 @@ open class ConeshellV2(
 
         val decompressedLength = body.readIntLe()
         return if (decompressedLength != 0) {
-            Lz4.decompress(body.copyOfRange(4, body.size), decompressedLength)
+            Lz4.decompress(body.dropPrefix(4), decompressedLength)
         } else {
-            body.copyOfRange(4, body.size)
+            body.dropPrefix(4)
         }
     }
 
     open fun decryptVfs(dbData: ByteArray, skipVerification: Boolean = false): ByteArray {
         if (dbData.readUIntLe() != vfsHeaderMagic) throw IOException("Invalid database header.")
-        val input = ByteArrayInputStream(dbData)
-        input.skip(4)
+        val dataBuff = Buffer().write(dbData).also { it.skip(4) }
         val publicKey = if (skipVerification) "" else deriveVfsPublicKey(VFS_CERT_CONSTANTS)
-        return decryptVfsInternal(dbData, input, skipVerification, publicKey)
+        return decryptVfsInternal(dbData, dataBuff, skipVerification, publicKey)
     }
 
     companion object {
@@ -220,7 +218,7 @@ open class ConeshellV2(
 
         fun decryptVfsInternal(
             dbData: ByteArray,
-            input: ByteArrayInputStream,
+            dataBuff: Buffer,
             skipVerification: Boolean,
             publicKeyPem: String = "",
             headerOffset: Int = 0,
@@ -229,24 +227,27 @@ open class ConeshellV2(
             val headerSize = fullHeaderSize - headerOffset
             if (dbData.size < headerSize) throw IOException("Encrypted database too short.")
 
-            val gcmAdd1 = input.readNBytes(4)
-            val gcmKey = input.readNBytes(16)
-            val gcmIv = input.readNBytes(16)
-            val gcmAdd2 = input.readNBytes(4)
-            val gcmTag = input.readNBytes(16)
-            val signature = input.readNBytes(256)
+            val gcmAdd1 = dataBuff.readByteArray(4)
+            val gcmKey = dataBuff.readByteArray(16)
+            val gcmIv = dataBuff.readByteArray(16)
+            val gcmAdd2 = dataBuff.readByteArray(4)
+            val gcmTag = dataBuff.readByteArray(16)
+            val signature = dataBuff.readByteArray(256)
             val encryptedLength = dbData.size - headerSize
-            val encryptedData = input.readNBytes(encryptedLength)
-            if (encryptedData.size != encryptedLength) throw IOException("Failed to read encrypted data from database.")
+            if (dataBuff.size < encryptedLength) throw IOException("Failed to read encrypted data from database.")
+            val encryptedData = dataBuff.readByteArray(encryptedLength.toLong())
 
             if (!skipVerification) {
-                val signedData = gcmTag + Buffer().writeIntLe(encryptedLength - 4).readByteArray()
+                val signedData = Buffer()
+                    .write(gcmTag)
+                    .writeIntLe(encryptedLength - 4)
+                    .readByteArray()
                 verifyRsaSha1(publicKeyPem, signedData, signature)
             }
 
-            val cipher = GCMBlockCipher(AESEngine())
-            cipher.init(false, AEADParameters(KeyParameter(gcmKey), gcmTag.size * 8, gcmIv, gcmAdd1 + gcmAdd2))
-            val encryptedWithTag = encryptedData + gcmTag
+            val cipher = GCMBlockCipher.newInstance(AESEngine.newInstance())
+            cipher.init(false, AEADParameters(KeyParameter(gcmKey), gcmTag.size * 8, gcmIv, Buffer().write(gcmAdd1).write(gcmAdd2).readByteArray()))
+            val encryptedWithTag = Buffer().write(encryptedData).write(gcmTag).readByteArray()
             val decrypted = ByteArray(cipher.getOutputSize(encryptedWithTag.size))
             try {
                 val processed = cipher.processBytes(encryptedWithTag, 0, encryptedWithTag.size, decrypted, 0)
@@ -257,9 +258,9 @@ open class ConeshellV2(
 
             val decompressedLength = decrypted.readIntLe()
             return if (decompressedLength != 0) {
-                Lz4.decompress(decrypted.copyOfRange(4, decrypted.size), decompressedLength)
+                Lz4.decompress(decrypted.dropPrefix(4), decompressedLength)
             } else {
-                decrypted.copyOfRange(4, decrypted.size)
+                decrypted.dropPrefix(4)
             }
         }
 
@@ -274,7 +275,8 @@ open class ConeshellV2(
             cipher.init(false, RSAKeyParameters(false, publicKey.modulus, publicKey.publicExponent))
             val decoded = cipher.processBlock(signatureBytes, 0, signatureBytes.size)
             val sha1DigestInfoPrefix = hexToBytes("3021300906052b0e03021a05000414")
-            if (!constantTimeEquals(decoded, sha1DigestInfoPrefix + signedData)) {
+            val expected = Buffer().write(sha1DigestInfoPrefix).write(signedData).readByteArray()
+            if (!constantTimeEquals(decoded, expected)) {
                 throw GeneralSecurityException("Failed to verify VFS signature.")
             }
         }
@@ -309,3 +311,5 @@ private fun ByteArray.readIntLe(offset: Int = 0): Int =
 
 internal fun ByteArray.readUIntLe(offset: Int = 0): UInt =
     readIntLe(offset).toUInt()
+
+private fun ByteArray.dropPrefix(byteCount: Int): ByteArray = copyOfRange(byteCount, this.size)
