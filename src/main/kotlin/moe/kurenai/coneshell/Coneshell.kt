@@ -1,5 +1,7 @@
 package moe.kurenai.coneshell
 
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.bouncycastle.crypto.BufferedBlockCipher
 import org.bouncycastle.crypto.engines.AESEngine
 import org.bouncycastle.crypto.generators.X25519KeyPairGenerator
@@ -10,6 +12,7 @@ import org.bouncycastle.crypto.params.X25519KeyGenerationParameters
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
+import org.bouncycastle.crypto.DefaultBufferedBlockCipher
 
 abstract class Coneshell {
     companion object {
@@ -27,7 +30,7 @@ abstract class Coneshell {
             require(key.size == 16 || key.size == 32) { "The key must be 16 or 32 bytes in length." }
             require(iv.size == 16) { "The IV must be 16 bytes in length." }
 
-            val cipher = BufferedBlockCipher(SICBlockCipher(AESEngine()))
+            val cipher = DefaultBufferedBlockCipher(SICBlockCipher.newInstance(AESEngine.newInstance()))
             val output = ByteArray(cipher.getOutputSize(message.size))
             cipher.init(true, ParametersWithIV(KeyParameter(key), iv))
             val processed = cipher.processBytes(message, 0, message.size, output, 0)

@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    id("maven-publish")
 }
 
 group = "moe.kurenai.coneshell"
@@ -31,5 +32,21 @@ kotlin {
         freeCompilerArgs.addAll(
             "--enable-native-access=ALL-UNNAMED"
         )
+    }
+}
+
+publishing {
+    publications {
+        create<MavenPublication>("maven") {
+            groupId = project.group.toString()
+            artifactId = project.name
+            version = "1.0.0-SNAPSHOT"
+
+            from(components["java"])
+        }
+    }
+
+    repositories {
+        mavenLocal()
     }
 }

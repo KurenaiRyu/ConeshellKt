@@ -1,5 +1,7 @@
 package moe.kurenai.coneshell
 
+import okio.Buffer
+import okio.ByteString.Companion.toByteString
 import org.bouncycastle.crypto.InvalidCipherTextException
 import org.bouncycastle.crypto.engines.AESEngine
 import org.bouncycastle.crypto.modes.GCMBlockCipher
@@ -7,7 +9,6 @@ import org.bouncycastle.crypto.params.AEADParameters
 import org.bouncycastle.crypto.params.KeyParameter
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters
-import okio.Buffer
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
 
@@ -25,31 +26,11 @@ class ConeshellV4(
         require(authInfo == null || authInfo.size == 50) { "Auth info must be 50 bytes in length." }
     }
 
-    data class ConeshellRequestData(
+    class ConeshellRequestData(
         val data: ByteArray,
         val sharedSecret: ByteArray,
         val nonce: ByteArray,
-    ) {
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (javaClass != other?.javaClass) return false
-
-            other as ConeshellRequestData
-
-            if (!data.contentEquals(other.data)) return false
-            if (!sharedSecret.contentEquals(other.sharedSecret)) return false
-            if (!nonce.contentEquals(other.nonce)) return false
-
-            return true
-        }
-
-        override fun hashCode(): Int {
-            var result = data.contentHashCode()
-            result = 31 * result + sharedSecret.contentHashCode()
-            result = 31 * result + nonce.contentHashCode()
-            return result
-        }
-    }
+    )
 
     fun encryptRequest(data: ByteArray, clientPrivateKey: X25519PrivateKeyParameters? = null): ConeshellRequestData {
         val privateKey = clientPrivateKey ?: generateKeyPair().private as X25519PrivateKeyParameters
@@ -223,7 +204,7 @@ class ConeshellV4(
     private data class AesGcmResult(val data: ByteArray, val tag: ByteArray)
 
     private fun aesGcmEncrypt(key: ByteArray, nonce: ByteArray, associatedData: ByteArray, data: ByteArray): AesGcmResult {
-        val cipher = GCMBlockCipher(AESEngine())
+        val cipher = GCMBlockCipher.newInstance(AESEngine.newInstance())
         cipher.init(true, AEADParameters(KeyParameter(key), GCM_TAG_SIZE * 8, nonce, associatedData))
         val encryptedWithTag = ByteArray(cipher.getOutputSize(data.size))
         val processed = cipher.processBytes(data, 0, data.size, encryptedWithTag, 0)
@@ -241,7 +222,7 @@ class ConeshellV4(
         data: ByteArray,
         tag: ByteArray,
     ): ByteArray {
-        val cipher = GCMBlockCipher(AESEngine())
+        val cipher = GCMBlockCipher.newInstance(AESEngine.newInstance())
         cipher.init(false, AEADParameters(KeyParameter(key), GCM_TAG_SIZE * 8, nonce, associatedData))
         val encryptedWithTag = data + tag
         val decrypted = ByteArray(cipher.getOutputSize(encryptedWithTag.size))
